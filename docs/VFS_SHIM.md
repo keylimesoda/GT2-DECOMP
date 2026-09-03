@@ -206,3 +206,33 @@ and gets back a direct pointer (parsed as `gt2_ovl_boot_header` by
   question — one more disassembly round.
 - `CdGetSector_thunk` (`0x8007CFD4`) still has no recovered caller; keep on
   the watch list as a possible VOL bypass.
+
+### Matching attempt: `cd_read` lands in `nonmatching/` (2026-09-03)
+
+Tried to wire the `cd_read` C reconstruction into the build
+(`src/start/gt2_main_cd_read.c` + yaml split of `autogen/start_0`, keeping
+`func60`'s remainder under the same autogen name — no build-list changes
+needed). Result: **14/15 instructions identical, one cycle-0 pair swapped**
+(`addiu sp` vs `sll a1` order). Findings:
+
+- The `& 0x7FF` mask is provably dead (callers pass sector LBAs), so this
+  toolchain folds it away from any transparent dataflow. Hiding the
+  equivalence needs an asm value barrier (repo idiom, cf.
+  `gt2_ovr0_task0a_ovr_func0.c:48`); a `volatile` barrier pins the prologue
+  early, a plain `asm("" : "+r"(x))` preserves the original scheduling —
+  except cycle 0, which is invariantly `addiu`-first across ~8 source
+  shapes/flag variants tried (including `-fschedule-insns2`).
+- The `+4` tail-call pattern (`task2001 -> task0900`, `task70 -> body`) in
+  both reader pairs reads like a human size optimization, not compiler
+  output.
+
+Verdict: treat as (likely) hand-written asm. Reconstruction preserved at
+`src/start/nonmatching/gt2_main_cd_read.c` (precedent:
+`nonmatching/func_8005DAD8.c`); build keeps the original assembly; tree
+rebuilds byte-identical (`md5 50796867335a4a53f1ee9a7b652953a5`).
+The VFS work is unaffected — Phase A needs this behavior, not these bytes.
+
+Workflow note: splat does not refresh existing generated outputs — after any
+yaml subsegment change, delete the affected `src/autogen/...` +
+`asm/nonmatchings/...` artifacts before re-splitting (fresh clones are
+immune; only iterative checkouts bite).
