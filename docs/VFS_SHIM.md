@@ -116,13 +116,93 @@ the GTFS extent math** — `>> 11`, `& ~0x7FF`, adjacent-entry spans — as the
 VFS's GTFS-archive backend: it is file-format knowledge, not a PS1-ism. The
 only PS1-ism ever was LBA transport.
 
-## 4. Next decomp targets, in order
+## 4. Next decomp targets, in order — RESOLVED 2026-09-03
 
-1. `gt2_main_cd_read` (`0x8005D7D0`) — exact CD primitive sequence; tells us
-   what the host transport must emulate (sync? callback? retry?).
-2. `gt2_main_shared_racegtarcade_func60` (`0x8005D80C`) — diff vs #1.
-3. `gt2_main_task082_file_loader` (`0x80011154`) — by-name semantics; gates
-   OVL bootstrap freedom.
-4. `CdGetSector_thunk` (`0x8007CFD4`) caller — who still bypasses the VOL layer?
+Disassembled from vanilla US 1.2 `SCUS_944.88` (`t_addr 0x80010000`,
+`md5 50796867335a4a53f1ee9a7b652953a5`) with rabbitizer; all callees
+resolved against `mainexe_symbol_addrs.txt`.
 
-After 1–3, no asm stands between storage and a native VFS.
+### `gt2_main_cd_read` (`0x8005D7D0`, 15 instrs)
+
+```c
+extern int D_801C93E8; /* VOL base sector (also referenced by OVL placement) */
+void gt2_main_task0900(u8 *dst, int byte_offset, int size); /* 0x8007AB78 */
+
+void gt2_main_cd_read(u8 *dst, int lba, int size)
+{
+    int off = lba << 11;
+    gt2_main_task0900(dst, ((D_801C93E8 + lba) << 11) | (off & 0x7FF), size);
+}
+```
+
+Absolute disc byte offset = `((VOL_base + lba) << 11) | sub-sector`.
+(Note: VOL-layer callers always pass sector-aligned `lba`, so `& 0x7FF`
+is currently vestigial — kept for fidelity.)
+
+### `gt2_main_shared_racegtarcade_func60` (`0x8005D80C`, 15 instrs)
+
+Byte-identical shape to `cd_read` except the tail call:
+
+```c
+void gt2_main_gtmode_task70_body(u8 *dst, int byte_offset, int size); /* 0x8007AD20 */
+
+void gt2_main_shared_racegtarcade_func60(u8 *dst, int lba, int size)
+{
+    int off = lba << 11;
+    gt2_main_gtmode_task70_body(dst, ((D_801C93E8 + lba) << 11) | (off & 0x7FF), size);
+}
+```
+
+So the "alternate reader" mystery is solved at this level: same offset
+math, different low-level primitive.
+
+### One level down: the two primitives differ in staging, not addressing
+
+- `gt2_main_task0900` (`0x8007AB78` = `task2001+4`): `sector = off >> 11`;
+  `gt2_main_task20010(dst, sector, size, 0)` (issue, `0x8007CFDC`) then
+  `gt2_main_task20011(0, ...)` (wait/sync, `0x8007AB14`); records
+  `off & 0x7FF` at `*(u16 *)0x801F0548`. (`task2001` entry just does the
+  `lba << 11` shift and falls in — the shared `sll` explains the `+4`
+  tail-call pattern.)
+- `gt2_main_gtmode_task70+4` (`0x8007AD20`): stages through a **~28 KB
+  stack frame** (`sp-0x7028`, descriptor `{8, sp+0x4020, 0x3000}` at
+  `sp+0x10`) and delegates to `gt2_main_gtmode_task700` (`0x8007ABFC`).
+  Buffered/copy path — for VFS purposes both collapse to host `memcpy`.
+
+Next asm below: `task20010` / `task20011` hold the actual CD issue/wait
+(CdRead/CdSync-equivalents). They are the only remaining unknowns before
+Phase A can emulate exact completion semantics.
+
+### `gt2_main_task082_file_loader` (`0x80011154`, 62 instrs)
+
+By-name navigator over the volume, writing through a caller handle (`a0`):
+
+```c
+void *gt2_main_task082_file_loader(void *handle, char *path)
+{
+    handle[0x44] = 0;
+    if (!strcmp(path, "/")) return handle;
+    first = gt2_ovr0_strchr(path, '/');           /* 0x80011B3C, GT2-owned */
+    /* single component -> */ return gt2_ovr0_vol_loader_task3(handle, ...);
+    /* multi-component  -> */ walk components while (result[0x19] & 2);
+    handle[0x44] = 3;
+    return 0;
+}
+```
+
+`gt2_ovr0_vol_loader_task3` (`0x8001124C`, 81 instrs) does per-component
+lookup with GT2-owned string helpers (`strcpy_slim`, `strcat`,
+`vol_loader_task30`, `bcopy`) against handle fields (`+0x22/+0x24` context,
+`+0x45` name area, `+0x44` status: `0` = fresh/fail, `3` = walked).
+`"gt2.ovl"` has no `/`, so OVL bootstrap takes the single-component path
+and gets back a direct pointer (parsed as `gt2_ovl_boot_header` by
+`gt2_ovr0_task0a_ovr_func0`).
+
+### VFS consequence (update)
+
+- Phase A needs **two** host transports with the `gt2_vol_reader` signature
+  (normal + buffered), plus a by-name resolver for the `task082` path.
+  Completion semantics (what `task20010/20011` guarantee) is the last open
+  question — one more disassembly round.
+- `CdGetSector_thunk` (`0x8007CFD4`) still has no recovered caller; keep on
+  the watch list as a possible VOL bypass.
