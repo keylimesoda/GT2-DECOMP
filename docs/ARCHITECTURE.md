@@ -55,3 +55,11 @@ The first localization path is **resource import**, not PAL executable parity:
 - the loader applies those resources over the user-provided base content.
 
 The initial pack manifest contract lives in `resource_packs/schema.json`.
+
+## Port principles
+
+The PC-port direction for this fork — cut above the PS1 hardware boundary,
+subsystem-by-subsystem, until no emulated PlayStation remains — is defined
+in [`PORT_PRINCIPLES.md`](PORT_PRINCIPLES.md). Transitional shims must stay
+deletable; PSXRecomp/GT2Recomp and DuckStation are correctness oracles and
+migration aids, not architectural dependencies.
